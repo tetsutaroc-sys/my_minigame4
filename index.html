@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Endless Runner</title>
+  <title>Endless Runner DX</title>
   <style>
     * {
       box-sizing: border-box;
@@ -46,7 +46,7 @@
     const width = canvas.width;   // 400
     const height = canvas.height; // 500
 
-    const STORAGE_KEY = "endless_runner_high_score_v1";
+    const STORAGE_KEY = "endless_runner_dx_high_score_v1";
 
     function loadHighScore() {
       try {
@@ -101,20 +101,39 @@
       osc.stop(now + duration + 0.02);
     }
 
-    function playJumpSound() {
-      playTone(280, 560, 0.11, "triangle", 0.11);
+    function playJumpSound(isDoubleJump) {
+      if (isDoubleJump) {
+        playTone(460, 880, 0.11, "sine", 0.11);
+      } else {
+        playTone(280, 560, 0.11, "triangle", 0.11);
+      }
+    }
+
+    function playDashSound() {
+      playTone(190, 680, 0.14, "sawtooth", 0.09);
+    }
+
+    function playSmashSound() {
+      playTone(520, 140, 0.12, "square", 0.09);
     }
 
     function playGameOverSound() {
       playTone(240, 70, 0.28, "sawtooth", 0.13);
     }
 
-    // 地面・物理・速度設定
+    // 地面・物理・アクション設定
     const groundY = 395;
     const gravity = 0.52;
     const jumpVelocity = -11.4;
+    const doubleJumpVelocity = -10.2;
+    const maxJumps = 2;
+
     const baseRunSpeed = 4.2;
     const maxRunSpeed = 8.4;
+
+    const dashDurationFrames = 14;
+    const dashCooldownFrames = 75; // 約1.25秒（60FPS換算）
+    const dashSpeedMultiplier = 2.15;
 
     let score = 0;
     let scoreProgress = 0;
@@ -126,7 +145,10 @@
     let shakeTime = 0;
     let shakeMagnitude = 0;
 
-    // プレイヤー（四角形で管理：左上座標 x, y と幅 w, 高さ h）
+    let jumpsRemaining = maxJumps;
+    let dashTimer = 0;
+    let dashCooldown = 0;
+
     const runner = {
       x: 72,
       y: groundY - 34,
@@ -174,19 +196,16 @@
       let h = 34;
       let color = "#ff4d6d";
 
-      if (roll < 0.45) {
-        // 標準のブロック
+      if (roll < 0.42) {
         w = 24;
         h = 34;
         color = "#ff4d6d";
-      } else if (roll < 0.78) {
-        // 少し高めのブロック
+      } else if (roll < 0.76) {
         w = 24;
-        h = 48;
+        h = 50;
         color = "#fb7185";
       } else {
-        // 横長のブロック
-        w = 42;
+        w = 44;
         h = 26;
         color = "#f97316";
       }
@@ -199,15 +218,15 @@
         color
       });
 
-      // スピードが上がるほど次の障害物までの最低距離も少し広げる
       const minGap = Math.max(150, runSpeed * 32);
-      const maxGap = Math.max(250, runSpeed * 52);
+      const maxGap = Math.max(255, runSpeed * 52);
       nextSpawnDistance = Math.floor(Math.random() * (maxGap - minGap + 1)) + minGap;
     }
 
     function triggerGameOver() {
       if (isGameOver) return;
       isGameOver = true;
+      dashTimer = 0;
       triggerShake(15, 7.5);
       spawnParticles(runner.x + runner.w / 2, runner.y + runner.h / 2, "#ff4d6d", 20, 1.2);
       updateHighScoreIfNeeded();
@@ -222,6 +241,9 @@
       nextSpawnDistance = 190;
       groundScroll = 0;
       shakeTime = 0;
+      jumpsRemaining = maxJumps;
+      dashTimer = 0;
+      dashCooldown = 0;
       runner.x = 72;
       runner.y = groundY - runner.h;
       runner.vy = 0;
@@ -236,15 +258,41 @@
         resetGame();
         return;
       }
-      if (runner.onGround) {
-        runner.vy = jumpVelocity;
+
+      if (jumpsRemaining > 0) {
+        const isDoubleJump = !runner.onGround;
+        runner.vy = isDoubleJump ? doubleJumpVelocity : jumpVelocity;
         runner.onGround = false;
-        spawnParticles(runner.x + runner.w * 0.4, groundY - 2, "#94a3b8", 5, 0.6);
-        playJumpSound();
+        jumpsRemaining -= 1;
+
+        if (isDoubleJump) {
+          spawnParticles(runner.x + runner.w / 2, runner.y + runner.h, "#ffd23c", 10, 0.9);
+        } else {
+          spawnParticles(runner.x + runner.w * 0.4, groundY - 2, "#94a3b8", 6, 0.65);
+        }
+        playJumpSound(isDoubleJump);
       }
     }
 
-    // 2つの長方形が重なっているか（AABB判定）
+    function dash() {
+      ensureAudio();
+      if (isGameOver) {
+        resetGame();
+        return;
+      }
+
+      if (dashCooldown <= 0 && dashTimer <= 0) {
+        dashTimer = dashDurationFrames;
+        dashCooldown = dashCooldownFrames;
+        // ダッシュ中は少し滞空しやすくして爽快感を出す
+        if (runner.vy > 0) {
+          runner.vy *= 0.35;
+        }
+        spawnParticles(runner.x, runner.y + runner.h / 2, "#38bdf8", 12, 1.0);
+        playDashSound();
+      }
+    }
+
     function rectsColliding(ax, ay, aw, ah, bx, by, bw, bh) {
       return (
         ax < bx + bw &&
@@ -258,16 +306,42 @@
       if (e.code === "Space" || e.key === "ArrowUp" || e.key === "w" || e.key === "W") {
         e.preventDefault();
         if (!e.repeat) jump();
+      } else if (e.key === "Shift" || e.key === "d" || e.key === "D" || e.key === "ArrowRight") {
+        e.preventDefault();
+        if (!e.repeat) dash();
       }
     });
 
     canvas.addEventListener("mousedown", (e) => {
-      if (e.button === 0) jump();
+      if (e.button !== 0) return;
+      if (isGameOver) {
+        resetGame();
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const clickX = (e.clientX - rect.left) / rect.width;
+      if (clickX >= 0.65) {
+        dash();
+      } else {
+        jump();
+      }
     });
 
     canvas.addEventListener("touchstart", (e) => {
       e.preventDefault();
-      jump();
+      if (isGameOver) {
+        resetGame();
+        return;
+      }
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      const rect = canvas.getBoundingClientRect();
+      const touchX = (touch.clientX - rect.left) / rect.width;
+      if (touchX >= 0.65) {
+        dash();
+      } else {
+        jump();
+      }
     }, { passive: false });
 
     function updateParticles() {
@@ -292,12 +366,22 @@
 
       if (isGameOver) return;
 
-      // スコアに応じて走るスピードを徐々に上げる
-      runSpeed = Math.min(maxRunSpeed, baseRunSpeed + score * 0.045);
-      groundScroll = (groundScroll + runSpeed) % 32;
+      if (dashCooldown > 0) {
+        dashCooldown -= 1;
+      }
+      if (dashTimer > 0) {
+        dashTimer -= 1;
+        if (dashTimer % 2 === 0) {
+          spawnParticles(runner.x, runner.y + runner.h * 0.5, "#38bdf8", 2, 0.55);
+        }
+      }
 
-      // 走った距離に応じてスコアを加算
-      scoreProgress += runSpeed * 0.04;
+      runSpeed = Math.min(maxRunSpeed, baseRunSpeed + score * 0.045);
+      const activeSpeed = dashTimer > 0 ? runSpeed * dashSpeedMultiplier : runSpeed;
+
+      groundScroll = (groundScroll + activeSpeed) % 32;
+
+      scoreProgress += activeSpeed * 0.04;
       if (scoreProgress >= 1) {
         const gained = Math.floor(scoreProgress);
         score += gained;
@@ -305,31 +389,29 @@
         updateHighScoreIfNeeded();
       }
 
-      // 次の障害物出現までの距離を減らす
-      nextSpawnDistance -= runSpeed;
+      nextSpawnDistance -= activeSpeed;
       if (nextSpawnDistance <= 0) {
         spawnObstacle();
       }
 
-      // 重力と縦移動
-      runner.vy += gravity;
+      // ダッシュ中は重力を少し弱めて横に伸びやすくする
+      const effectiveGravity = dashTimer > 0 ? gravity * 0.55 : gravity;
+      runner.vy += effectiveGravity;
       runner.y += runner.vy;
 
-      // 地面への着地判定
       if (runner.y + runner.h >= groundY) {
         runner.y = groundY - runner.h;
         runner.vy = 0;
         runner.onGround = true;
+        jumpsRemaining = maxJumps;
       } else {
         runner.onGround = false;
       }
 
-      // 障害物の移動・当たり判定・画面外削除
       for (let i = obstacles.length - 1; i >= 0; i--) {
         const obs = obstacles[i];
-        obs.x -= runSpeed;
+        obs.x -= activeSpeed;
 
-        // 見た目の角に少し余裕を持たせた当たり判定
         const pad = 2;
         if (
           rectsColliding(
@@ -343,8 +425,19 @@
             obs.h - pad * 2
           )
         ) {
-          triggerGameOver();
-          return;
+          if (dashTimer > 0) {
+            // ダッシュ中は障害物を弾き飛ばしてボーナス+2点
+            spawnParticles(obs.x + obs.w / 2, obs.y + obs.h / 2, obs.color, 14, 1.1);
+            triggerShake(6, 3.5);
+            playSmashSound();
+            score += 2;
+            updateHighScoreIfNeeded();
+            obstacles.splice(i, 1);
+            continue;
+          } else {
+            triggerGameOver();
+            return;
+          }
         }
 
         if (obs.x + obs.w < -30) {
@@ -362,7 +455,6 @@
         ctx.translate(dx, dy);
       }
 
-      // 背景
       ctx.fillStyle = "#14141e";
       ctx.fillRect(-12, -12, width + 24, height + 24);
 
@@ -370,7 +462,7 @@
       ctx.fillStyle = "#1e293b";
       ctx.fillRect(-12, groundY, width + 24, height - groundY + 12);
 
-      ctx.strokeStyle = "#4ade80";
+      ctx.strokeStyle = dashTimer > 0 ? "#38bdf8" : "#4ade80";
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(-12, groundY);
@@ -402,15 +494,21 @@
       }
       ctx.globalAlpha = 1;
 
-      // プレイヤー（ランナー）を描画
-      ctx.fillStyle = "#50c8ff";
+      // プレイヤーを描画（ダッシュ中は水色ブースト色＋残像風枠）
+      ctx.fillStyle = dashTimer > 0 ? "#38bdf8" : "#50c8ff";
       ctx.fillRect(runner.x, runner.y, runner.w, runner.h);
 
-      // 目を描画（向いている方向をわかりやすく）
+      if (dashTimer > 0) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(runner.x - 2, runner.y - 2, runner.w + 4, runner.h + 4);
+      }
+
+      // 目を描画
       ctx.fillStyle = "#0f172a";
       ctx.fillRect(runner.x + runner.w - 9, runner.y + 8, 4, 4);
 
-      // スコア＆ベスト＆スピード表示
+      // スコア＆ベスト
       ctx.textBaseline = "top";
       ctx.fillStyle = "#ffffff";
       ctx.font = "bold 28px sans-serif";
@@ -420,10 +518,37 @@
       ctx.font = "bold 14px sans-serif";
       ctx.fillText(`BEST: ${highScore}`, 12, 44);
 
+      // 右上：スピード＆ダッシュゲージ＆残りジャンプ表示
+      ctx.textAlign = "right";
       ctx.fillStyle = "#cbd5e1";
       ctx.font = "bold 13px sans-serif";
-      ctx.textAlign = "right";
       ctx.fillText(`SPD x${(runSpeed / baseRunSpeed).toFixed(1)}`, width - 12, 14);
+
+      // ダッシュ準備度（0.0 〜 1.0）
+      const dashReadyRatio = dashTimer > 0
+        ? 1
+        : Math.max(0, 1 - dashCooldown / dashCooldownFrames);
+      const barW = 76;
+      const barH = 8;
+      const barX = width - 12 - barW;
+      const barY = 34;
+
+      ctx.fillStyle = "#334155";
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = dashTimer > 0 ? "#ffd23c" : (dashReadyRatio >= 1 ? "#38bdf8" : "#64748b");
+      ctx.fillRect(barX, barY, barW * dashReadyRatio, barH);
+
+      ctx.fillStyle = dashReadyRatio >= 1 ? "#38bdf8" : "#94a3b8";
+      ctx.font = "bold 11px sans-serif";
+      ctx.fillText(dashTimer > 0 ? "DASHING!" : (dashReadyRatio >= 1 ? "DASH READY" : "DASH CD"), width - 12, 46);
+      ctx.textAlign = "left";
+
+      // 画面下部：操作ガイド（薄めに表示）
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px sans-serif";
+      ctx.fillText("Left Tap / Space: Jump x2", 12, height - 24);
+      ctx.textAlign = "right";
+      ctx.fillText("Right Tap / Shift: Dash", width - 12, height - 24);
       ctx.textAlign = "left";
 
       if (isGameOver) {
